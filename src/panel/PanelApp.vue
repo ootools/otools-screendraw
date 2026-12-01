@@ -237,6 +237,8 @@ async function openOverlayWindow(): Promise<void> {
       alwaysOnTop: true,
       skipTaskbar: true,
       visibleOnAllWorkspaces: true,
+      // 标注层是瞬时工具：不写 customPluginSession，避免宿主重启后全屏层直接弹出。
+      persistSession: false,
     },
   })
 }
