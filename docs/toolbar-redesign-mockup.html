@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>屏幕标注 · 工具栏重设计（竖条 / 横条）</title>
+<style>
+  :root {
+    --bg: #eef1f6;
+    --bg-grid: rgba(30, 50, 90, 0.045);
+    --win-bg: #ffffff;
+    --win-border: rgba(30, 45, 80, 0.10);
+    --text: #1b2434;
+    --text-dim: #6c7789;
+    --text-faint: #98a2b3;
+
+    /* toolbar tokens */
+    --tb-bg: rgba(255, 255, 255, 0.86);
+    --tb-border: rgba(30, 45, 80, 0.10);
+    --tb-shadow: 0 10px 34px rgba(24, 39, 75, 0.16), 0 2px 8px rgba(24, 39, 75, 0.08);
+    --tb-blur: blur(18px) saturate(1.4);
+    --btn: rgba(30, 45, 80, 0.045);
+    --btn-hover: rgba(30, 45, 80, 0.10);
+    --btn-active: rgba(59, 130, 246, 0.14);
+    --btn-active-border: rgba(59, 130, 246, 0.55);
+    --accent: #3b82f6;
+    --accent-strong: #2563eb;
+    --accent-text: #1d4ed8;
+    --dot: rgba(30, 45, 80, 0.20);
+    --divider: rgba(30, 45, 80, 0.09);
+    --danger: #ef4444;
+    --tip-bg: #1f2937;
+    --tip-text: #f9fafb;
+    --fly-bg: rgba(255, 255, 255, 0.96);
+    --swatch-ring: rgba(255, 255, 255, 0.9);
+  }
+  html.dark {
+    --bg: #0d1117;
+    --bg-grid: rgba(150, 180, 230, 0.045);
+    --win-bg: #161b26;
+    --win-border: rgba(150, 180, 230, 0.12);
+    --text: #e6ebf4;
+    --text-dim: #9aa7bd;
+    --text-faint: #6b7891;
+
+    --tb-bg: rgba(26, 32, 44, 0.88);
+    --tb-border: rgba(150, 180, 230, 0.14);
+    --tb-shadow: 0 12px 40px rgba(0, 0, 0, 0.5), 0 2px 10px rgba(0, 0, 0, 0.35);
+    --btn: rgba(160, 190, 240, 0.07);
+    --btn-hover: rgba(160, 190, 240, 0.14);
+    --btn-active: rgba(96, 165, 250, 0.20);
+    --btn-active-border: rgba(96, 165, 250, 0.6);
+    --accent: #60a5fa;
+    --accent-strong: #3b82f6;
+    --accent-text: #93c5fd;
+    --dot: rgba(160, 190, 240, 0.28);
+    --divider: rgba(160, 190, 240, 0.12);
+    --danger: #f87171;
+    --tip-bg: #f3f4f6;
+    --tip-text: #111827;
+    --fly-bg: rgba(30, 37, 51, 0.97);
+    --swatch-ring: rgba(30, 37, 51, 0.9);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    overflow: hidden;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- simulated desktop ---------- */
+  .stage {
+    position: absolute; inset: 0;
+    background-color: var(--bg);
+    background-image:
+      linear-gradient(var(--bg-grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--bg-grid) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+  .app-window {
+    position: absolute;
+    left: 50%; top: 50%;
+    transform: translate(-50%, -48%);
+    width: min(920px, 76vw);
+    height: min(560px, 70vh);
+    background: var(--win-bg);
+    border: 1px solid var(--win-border);
+    border-radius: 14px;
+    box-shadow: 0 24px 70px rgba(20, 35, 70, 0.14);
+    overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .win-bar { height: 40px; display: flex; align-items: center; gap: 7px; padding: 0 14px; border-bottom: 1px solid var(--win-border); }
+  .win-dot { width: 11px; height: 11px; border-radius: 50%; }
+  .win-dot.r { background: #ff5f57; } .win-dot.y { background: #febc2e; } .win-dot.g { background: #28c840; }
+  .win-title { margin-left: 10px; font-size: 12px; color: var(--text-faint); }
+  .win-body { flex: 1; padding: 34px 42px; position: relative; }
+  .doc-h { font-size: 23px; font-weight: 650; margin: 0 0 6px; letter-spacing: .2px; }
+  .doc-sub { font-size: 12px; color: var(--text-faint); margin-bottom: 26px; }
+  .doc-line { height: 9px; border-radius: 6px; background: var(--divider); margin-bottom: 14px; }
+  .doc-line.w70 { width: 70%; } .doc-line.w90 { width: 90%; } .doc-line.w55 { width: 55%; } .doc-line.w80 { width: 80%; }
+  .doc-card { margin-top: 26px; display: flex; gap: 14px; }
+  .doc-tile { flex: 1; height: 92px; border: 1px solid var(--win-border); border-radius: 10px; padding: 12px; }
+  .doc-tile b { font-size: 15px; } .doc-tile span { display: block; font-size: 11px; color: var(--text-faint); margin-top: 8px; }
+  .doc-badge { display: inline-block; font-size: 10px; padding: 3px 8px; border-radius: 20px; background: var(--btn-active); color: var(--accent-text); margin-top: 10px; }
+  /* sample annotations */
+  .anno-circle { position: absolute; left: 40px; top: 30px; width: 250px; height: 46px; border: 3px solid #ff3b30; border-radius: 40% 55% 45% 50% / 60% 45% 55% 40%; transform: rotate(-2deg); opacity: .9; }
+  .anno-arrow { position: absolute; left: 300px; top: 232px; }
+  .anno-mark { position: absolute; left: 40px; top: 150px; width: 300px; height: 20px; background: rgba(255,204,2,.42); border-radius: 4px; transform: rotate(-.5deg); }
+  .anno-text { position: absolute; left: 470px; top: 120px; color: #5856d6; font-size: 15px; font-weight: 650; transform: rotate(-3deg); }
+
+  /* ---------- toolbar ---------- */
+  #toolbar {
+    position: absolute;
+    z-index: 50;
+    display: flex;
+    background: var(--tb-bg);
+    -webkit-backdrop-filter: var(--tb-blur);
+    backdrop-filter: var(--tb-blur);
+    border: 1px solid var(--tb-border);
+    box-shadow: var(--tb-shadow);
+    transition: width .26s cubic-bezier(.2,.8,.2,1), height .26s cubic-bezier(.2,.8,.2,1), border-radius .26s;
+    will-change: transform;
+  }
+  #toolbar.vertical { flex-direction: column; align-items: stretch; border-radius: 18px; padding: 8px 7px; width: 66px; }
+  #toolbar.horizontal { flex-direction: row; align-items: center; border-radius: 16px; padding: 7px 8px; gap: 2px; max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none; }
+  #toolbar.horizontal::-webkit-scrollbar { display: none; }
+  /* compact vertical spacing on short viewports so the exit button stays reachable */
+  @media (max-height: 700px) {
+    #toolbar.vertical { padding: 6px 6px; }
+    #toolbar.vertical .btn { width: 31px; height: 31px; }
+    #toolbar.vertical .grp { gap: 2px; }
+    #toolbar.vertical .sep { height: 9px; }
+    #toolbar.vertical .grip { height: 11px; }
+  }
+  /* hard cap: never let the bar exceed the viewport; scroll internally if truly cramped */
+  #toolbar.vertical { max-height: calc(100vh - 24px); overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+  #toolbar.vertical::-webkit-scrollbar { display: none; }
+
+  .grp { display: flex; }
+  #toolbar.vertical .grp { flex-direction: column; align-items: center; gap: 3px; }
+  #toolbar.horizontal .grp { flex-direction: row; align-items: center; gap: 3px; }
+
+  .btn {
+    position: relative;
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+    width: 34px; height: 34px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    transition: background .13s, color .13s, border-color .13s, transform .1s;
+  }
+  .btn:hover { background: var(--btn-hover); color: var(--text); }
+  .btn:active { transform: scale(.93); }
+  .btn.active { background: var(--btn-active); color: var(--accent-text); border-color: var(--btn-active-border); }
+  .btn.danger:hover { background: rgba(239,68,68,.15); color: var(--danger); }
+  .btn svg { width: 17px; height: 17px; stroke-width: 1.9; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+  .btn .key {
+    position: absolute; right: 3px; bottom: 1px;
+    font-size: 8px; line-height: 1; color: var(--text-faint);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .btn.active .key { color: var(--accent-text); opacity: .8; }
+
+  /* dividers: dots instead of lines (per user preference) */
+  .sep { display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  #toolbar.vertical .sep { flex-direction: row; gap: 3px; height: 12px; width: 100%; }
+  #toolbar.horizontal .sep { flex-direction: column; gap: 3px; width: 12px; height: 100%; }
+  .sep i { width: 3px; height: 3px; border-radius: 50%; background: var(--dot); }
+  #toolbar.vertical .sep i { display: block; }
+  #toolbar.horizontal .sep i { display: block; }
+
+  /* grip */
+  .grip { display: flex; align-items: center; justify-content: center; color: var(--text-faint); cursor: grab; flex-shrink: 0; }
+  .grip:active { cursor: grabbing; }
+  #toolbar.vertical .grip { height: 14px; width: 100%; }
+  #toolbar.horizontal .grip { width: 14px; height: 100%; }
+  .grip svg { width: 16px; height: 16px; stroke: currentColor; fill: currentColor; stroke: none; }
+
+  /* current color / width pills */
+  .pill {
+    position: relative;
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+    width: 34px; height: 30px;
+    border-radius: 9px; border: 1px solid var(--tb-border);
+    background: var(--btn); cursor: pointer;
+    transition: background .13s;
+  }
+  .pill:hover { background: var(--btn-hover); }
+  .pill .sw {
+    width: 15px; height: 15px; border-radius: 50%;
+    box-shadow: 0 0 0 2px var(--swatch-ring), 0 0 0 3.5px var(--tb-border);
+  }
+  .pill .wbar { width: 18px; border-radius: 4px; background: var(--text-dim); }
+  #toolbar.horizontal .pill { width: 44px; }
+  #toolbar.horizontal .pill .wline { width: 20px; height: 3px; border-radius: 4px; background: var(--text-dim); }
+
+  /* tooltip */
+  .btn[data-tip], .pill[data-tip], .grip[data-tip] { }
+  .btn::after, .pill::after {
+    content: attr(data-tip);
+    position: absolute;
+    z-index: 80;
+    background: var(--tip-bg); color: var(--tip-text);
+    font-size: 11px; font-weight: 500; white-space: nowrap;
+    padding: 5px 8px; border-radius: 7px;
+    opacity: 0; pointer-events: none; transform: translateY(3px);
+    transition: opacity .12s, transform .12s;
+    box-shadow: 0 4px 14px rgba(0,0,0,.18);
+  }
+  #toolbar.vertical .btn::after, #toolbar.vertical .pill::after { right: calc(100% + 9px); top: 50%; margin-top: -11px; }
+  #toolbar.vertical .btn:hover::after, #toolbar.vertical .pill:hover::after { opacity: 1; transform: translateY(0); }
+  #toolbar.horizontal .btn::after, #toolbar.horizontal .pill::after { bottom: calc(100% + 9px); left: 50%; margin-left: 0; transform: translateX(-50%) translateY(3px); }
+  #toolbar.horizontal .btn:hover::after, #toolbar.horizontal .pill:hover::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* flyout (color / width pickers) */
+  #flyout {
+    position: absolute; z-index: 70;
+    background: var(--fly-bg);
+    -webkit-backdrop-filter: var(--tb-blur); backdrop-filter: var(--tb-blur);
+    border: 1px solid var(--tb-border); border-radius: 13px;
+    box-shadow: var(--tb-shadow);
+    padding: 10px;
+    display: none;
+  }
+  #flyout.open { display: block; }
+  #flyout .ft { font-size: 10.5px; color: var(--text-dim); margin: 0 0 8px 2px; font-weight: 600; letter-spacing: .3px; }
+  #flyout .sw-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  #flyout .sw-btn { width: 24px; height: 24px; border-radius: 50%; border: none; cursor: pointer; position: relative; }
+  #flyout .sw-btn.sel { box-shadow: 0 0 0 2px var(--fly-bg), 0 0 0 4px var(--accent); }
+  #flyout .custom {
+    grid-column: span 4; height: 30px; margin-top: 2px;
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+    font-size: 11px; color: var(--text-dim);
+    background: var(--btn); border: 1px dashed var(--tb-border); border-radius: 8px; cursor: pointer;
+  }
+  #flyout .w-row { display: flex; gap: 6px; align-items: center; }
+  #flyout .w-btn { width: 34px; height: 32px; border-radius: 8px; background: var(--btn); border: 1px solid transparent; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+  #flyout .w-btn.sel { background: var(--btn-active); border-color: var(--btn-active-border); }
+  #flyout .w-btn b { display: block; background: var(--accent-text); border-radius: 4px; }
+
+  /* top controls */
+  .topbar { position: absolute; left: 18px; top: 16px; display: flex; gap: 8px; z-index: 60; }
+  .chip {
+    display: flex; align-items: center; gap: 7px;
+    height: 34px; padding: 0 12px;
+    font-size: 12px; font-weight: 550;
+    background: var(--tb-bg); color: var(--text);
+    -webkit-backdrop-filter: var(--tb-blur); backdrop-filter: var(--tb-blur);
+    border: 1px solid var(--tb-border); border-radius: 10px;
+    box-shadow: var(--tb-shadow); cursor: pointer;
+    transition: background .13s;
+  }
+  .chip:hover { background: var(--btn-hover); }
+  .chip b { color: var(--accent-text); font-weight: 700; }
+  .chip svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* design notes */
+  .notes {
+    position: absolute; left: 18px; bottom: 16px; z-index: 60;
+    width: 316px; max-height: calc(100vh - 90px); overflow: auto;
+    background: var(--tb-bg);
+    -webkit-backdrop-filter: var(--tb-blur); backdrop-filter: var(--tb-blur);
+    border: 1px solid var(--tb-border); border-radius: 13px;
+    box-shadow: var(--tb-shadow);
+    padding: 14px 15px;
+  }
+  .notes h3 { margin: 0 0 4px; font-size: 13px; }
+  .notes .lead { font-size: 11px; color: var(--text-dim); margin: 0 0 10px; line-height: 1.5; }
+  .notes .row { display: flex; gap: 8px; margin-bottom: 9px; font-size: 11px; line-height: 1.5; }
+  .notes .row .ic { flex: 0 0 16px; color: var(--accent-text); font-weight: 700; }
+  .notes .row .tx { color: var(--text-dim); }
+  .notes .row .tx b { color: var(--text); font-weight: 600; }
+  .notes.collapsed .body { display: none; }
+  .notes .nhead { display: flex; align-items: center; justify-content: space-between; cursor: pointer; }
+  .notes .nhead span { font-size: 11px; color: var(--text-faint); }
+  .legend { display: flex; gap: 12px; margin-top: 4px; font-size: 10.5px; color: var(--text-faint); }
+  .legend i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <div class="app-window">
+      <div class="win-bar"><span class="win-dot r"></span><span class="win-dot y"></span><span class="win-dot g"></span><span class="win-title">季度规划 · Keynote</span></div>
+      <div class="win-body">
+        <h1 class="doc-h">Q4 产品规划概览</h1>
+        <div class="doc-sub">最后编辑于今天 09:12 · 屏幕标注演示场景</div>
+        <div class="anno-circle"></div>
+        <div class="anno-mark"></div>
+        <div class="anno-text">← 重点确认</div>
+        <svg class="anno-arrow" width="120" height="60" viewBox="0 0 120 60"><path d="M6 8 C 30 8, 60 30, 96 48" stroke="#ff3b30" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M96 48 l -16 -2 M96 48 l -4 -16" stroke="#ff3b30" stroke-width="4" fill="none" stroke-linecap="round"/></svg>
+        <div class="doc-line w90"></div><div class="doc-line w70"></div><div class="doc-line w80"></div>
+        <div class="doc-card">
+          <div class="doc-tile"><b>用户增长</b><span>环比 +18%</span><div class="doc-badge">达标</div></div>
+          <div class="doc-tile"><b>留存</b><span>环比 +5%</span><div class="doc-badge">观察</div></div>
+          <div class="doc-tile"><b>转化率</b><span>环比 −2%</span><div class="doc-badge">需优化</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="topbar">
+    <div class="chip" id="styleChip" title="切换竖条 / 横条">
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 9h18"/></svg>
+      <span>当前：<b id="styleName">竖条</b></span>
+    </div>
+    <div class="chip" id="themeChip" title="切换明暗主题">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      <span id="themeName">浅色</span>
+    </div>
+    <div class="chip" id="resetChip" title="恢复默认位置">
+      <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+      <span>复位</span>
+    </div>
+  </div>
+
+  <div class="notes" id="notes">
+    <div class="nhead" id="notesHead">
+      <h3>布局设计说明</h3><span id="notesToggle">收起 ▾</span>
+    </div>
+    <div class="body">
+      <p class="lead">同一套功能、两种形态。默认：竖条贴屏幕右侧、横条置于上方偏中，均可拖动，位置各自记忆。</p>
+      <div class="row"><div class="ic">①</div><div class="tx"><b>分组而非平铺</b>：模式 / 工具 / 属性 / 操作四段，用圆点分隔，扫视成本更低。</div></div>
+      <div class="row"><div class="ic">②</div><div class="tx"><b>高频居中、低频靠边</b>：绘制工具与颜色最顺手；清空、退出下沉并给危险色，防误触。</div></div>
+      <div class="row"><div class="ic">③</div><div class="tx"><b>取色 / 线宽用浮层</b>：常驻只显示「当前值」，点开再选，竖条不被撑高。</div></div>
+      <div class="row"><div class="ic">④</div><div class="tx"><b>快捷键角标 + 悬浮提示</b>：图标右下带键位，悬停出全称，盲操与学习兼顾。</div></div>
+      <div class="row"><div class="ic">⑤</div><div class="tx"><b>整条可拖</b>：空白处即拖拽区，手柄只是视觉提示；拖动时屏蔽点击防误触。</div></div>
+      <div class="legend">
+        <span><i style="background:var(--accent)"></i>选中</span>
+        <span><i style="background:var(--text-faint)"></i>普通</span>
+        <span><i style="background:var(--danger)"></i>危险</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="toolbar" class="vertical"></div>
+  <div id="flyout"></div>
+
+<script>
+(function () {
+  var ICON = {
+    select:   '<rect x="4" y="4" width="13" height="13" rx="2" stroke-dasharray="3 2.4"/><path d="M11 12l6.5 6.5 1.6-5.4 5.4-1.6z"/>',
+    pen:      '<path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18z"/><path d="M2 2l7.6 7.6"/>',
+    highlighter:'<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4z"/>',
+    arrow:    '<path d="M7 17 17 7"/><path d="M8 7h9v9"/>',
+    rect:     '<rect x="3" y="5" width="18" height="14" rx="2"/>',
+    ellipse:  '<ellipse cx="12" cy="12" rx="9" ry="7"/>',
+    line:     '<path d="M4 18 20 6"/>',
+    eraser:   '<path d="m7 21-4.3-4.3a2 2 0 0 1 0-2.8l9.6-9.6a2 2 0 0 1 2.8 0l5.6 5.6a2 2 0 0 1 0 2.8L13 21z"/><path d="M22 21H7"/><path d="m6 11 9 9"/>',
+    laser:    '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.2"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3"/>',
+    text:     '<path d="M4 7V5h16v2M12 5v14M9 19h6"/>',
+    stamp:    '<path d="M10 6h11M10 12h11M10 18h11"/><path d="M4 6h2v5M4 11h3"/><path d="M3.5 16h4l-3 3.5h3"/>',
+    draw:     '<path d="M12 20h8"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z"/>',
+    pointer:  '<path d="m5 3 6.5 16 2.3-6.2L20 10.5z"/>',
+    undo:     '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a5 5 0 0 1 0 10h-2"/>',
+    redo:     '<path d="m15 14 5-5-5-5"/><path d="M20 9H10a5 5 0 0 0 0 10h2"/>',
+    clear:    '<path d="M4 7h16M9 7V4h6v3M18 7v13H6V7"/>',
+    board:    '<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 9h18M9 9v9"/>',
+    copy:     '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    pin:      '<path d="m12 17 5-5v-3l2-2-7-7-7 7 2 2v3z"/><path d="M12 17v5"/>',
+    close:    '<path d="M18 6 6 18M6 6l12 12"/>',
+    swapV:    '<rect x="8" y="3" width="8" height="4" rx="1"/><rect x="8" y="10" width="8" height="4" rx="1"/><rect x="8" y="17" width="8" height="4" rx="1"/>',
+    swapH:    '<rect x="3" y="9" width="4" height="7" rx="1"/><rect x="10" y="9" width="4" height="7" rx="1"/><rect x="17" y="9" width="4" height="7" rx="1"/>',
+    more:     '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
+    gripV:    '<circle cx="9" cy="5" r="1.25"/><circle cx="15" cy="5" r="1.25"/><circle cx="9" cy="12" r="1.25"/><circle cx="15" cy="12" r="1.25"/><circle cx="9" cy="19" r="1.25"/><circle cx="15" cy="19" r="1.25"/>',
+    gripH:    '<circle cx="5" cy="9" r="1.25"/><circle cx="12" cy="9" r="1.25"/><circle cx="19" cy="9" r="1.25"/><circle cx="5" cy="15" r="1.25"/><circle cx="12" cy="15" r="1.25"/><circle cx="19" cy="15" r="1.25"/>'
+  };
+  function svg(name){ return '<svg viewBox="0 0 24 24">' + ICON[name] + '</svg>'; }
+
+  var COLORS = ['#FF3B30','#FF6B35','#FFCC02','#34C759','#007AFF','#5856D6','#FFFFFF','#000000'];
+  var WIDTHS = [1,2,3,5,8];
+  var TOOLS = [
+    {id:'select', key:'V', ic:'select'},
+    {id:'pen', key:'1', ic:'pen'},
+    {id:'highlighter', key:'2', ic:'highlighter'},
+    {id:'arrow', key:'3', ic:'arrow'},
+    {id:'rect', key:'4', ic:'rect'},
+    {id:'ellipse', key:'5', ic:'ellipse'},
+    {id:'line', key:'6', ic:'line'},
+    {id:'eraser', key:'7', ic:'eraser'},
+    {id:'laser', key:'8', ic:'laser'},
+    {id:'text', key:'T', ic:'text'},
+    {id:'stamp', key:'N', ic:'stamp'}
+  ];
+  var LABEL = { select:'选择', pen:'画笔', highlighter:'荧光笔', arrow:'箭头', rect:'矩形', ellipse:'椭圆', line:'直线', eraser:'橡皮擦', laser:'激光笔', text:'文字', stamp:'序号', draw:'绘制模式', pointer:'穿透模式', undo:'撤销', redo:'重做', clear:'清空全部', board:'白板模式', copy:'复制截图', pin:'固定工具栏', close:'退出标注', swap:'切换横竖布局', more:'更多设置', color:'颜色', width:'线宽' };
+
+  var state = {
+    orientation: 'vertical',
+    tool: 'pen',
+    color: '#FF3B30',
+    width: 3,
+    drawMode: true,
+    whiteboard: false,
+    pinned: true,
+    theme: 'light',
+    pos: { vertical: null, horizontal: null }
+  };
+
+  var tb = document.getElementById('toolbar');
+  var fly = document.getElementById('flyout');
+
+  function btn(id, ic, tip, opts){
+    opts = opts || {};
+    var k = opts.key ? '<span class="key">'+opts.key+'</span>' : '';
+    var cls = 'btn' + (opts.active ? ' active':'') + (opts.danger ? ' danger':'');
+    return '<button class="'+cls+'" data-act="'+id+'" data-tip="'+tip+'"'+(opts.disabled?' disabled':'')+'>'+svg(ic)+k+'</button>';
+  }
+  function sep(){ return '<div class="sep"><i></i><i></i><i></i></div>'; }
+  function grip(){ return '<div class="grip" data-tip="拖动移动">'+svg(state.orientation==='vertical'?'gripV':'gripH')+'</div>'; }
+  function colorPill(){
+    return '<div class="pill" data-act="color" data-tip="颜色"><span class="sw" style="background:'+state.color+'"></span></div>';
+  }
+  function widthPill(){
+    var h = Math.max(2, Math.min(5, state.width*0.9));
+    var v = state.orientation==='vertical'
+      ? '<span class="wbar" style="height:'+h+'px"></span>'
+      : '<span class="wline" style="height:'+h+'px"></span>';
+    return '<div class="pill" data-act="width" data-tip="线宽">'+v+'</div>';
+  }
+
+  function toolButtons(){
+    return TOOLS.map(function(t){
+      return btn('tool:'+t.id, t.ic, LABEL[t.id]+' ('+t.key+')', {key:t.key, active:state.tool===t.id});
+    }).join('');
+  }
+  function modeButtons(){
+    return '<div class="grp">'
+      + btn('draw', 'draw', LABEL.draw, {active:state.drawMode && !state.whiteboard})
+      + btn('pointer', 'pointer', LABEL.pointer, {active:!state.drawMode && !state.whiteboard})
+      + '</div>';
+  }
+  function actionButtons(){
+    return '<div class="grp">'
+      + btn('undo','undo',LABEL.undo,{disabled:true})
+      + btn('redo','redo',LABEL.redo,{disabled:true})
+      + btn('clear','clear',LABEL.clear,{danger:true})
+      + '</div>'
+      + '<div class="grp">'
+      + btn('board','board',LABEL.board,{active:state.whiteboard})
+      + btn('copy','copy',LABEL.copy)
+      + btn('pin','pin',LABEL.pinned?'取消固定':'固定工具栏',{active:state.pinned})
+      + '</div>';
+  }
+  function swapBtn(){
+    return btn('swap', state.orientation==='vertical'?'swapH':'swapV', LABEL.swap);
+  }
+  function exitBtn(){
+    return btn('close','close',LABEL.close,{danger:true});
+  }
+
+  function renderToolbar(){
+    var h = '';
+    h += grip();
+    h += swapBtn();
+    h += sep();
+    h += modeButtons();
+    h += sep();
+    h += '<div class="grp">' + toolButtons() + '</div>';
+    h += sep();
+    h += '<div class="grp">' + colorPill() + widthPill() + '</div>';
+    h += sep();
+    h += actionButtons();
+    h += sep();
+    h += '<div class="grp">' + swapBtn() + exitBtn() + '</div>';
+    // Disable the width/height transition while measuring so offsetWidth is exact,
+    // otherwise the first frame (and style switches) read a mid-transition value
+    // and clamp the panel to the wrong edge.
+    tb.style.transition = 'none';
+    tb.className = state.orientation;
+    tb.innerHTML = h;
+    // single swap button: keep only the one in the final group for clarity
+    var swaps = tb.querySelectorAll('[data-act="swap"]');
+    if (swaps.length > 1) swaps[0].remove();
+    applyPos();
+    requestAnimationFrame(function(){ tb.style.transition = ''; });
+  }
+
+  /* ---------- positioning ---------- */
+  function defaultPos(){
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var w = tb.offsetWidth, h = tb.offsetHeight;
+    if (state.orientation === 'vertical') {
+      return { left: vw - w - 22, top: Math.max(16, (vh - h)/2) };
+    } else {
+      return { left: Math.max(16, (vw - w)/2), top: 62 };
+    }
+  }
+  function clamp(p){
+    var w = tb.offsetWidth, h = tb.offsetHeight;
+    return {
+      left: Math.max(8, Math.min(p.left, window.innerWidth - w - 8)),
+      top: Math.max(8, Math.min(p.top, window.innerHeight - h - 8))
+    };
+  }
+  function applyPos(){
+    if (!state.pos[state.orientation]) state.pos[state.orientation] = defaultPos();
+    var p = clamp(state.pos[state.orientation]);
+    tb.style.left = p.left + 'px';
+    tb.style.top = p.top + 'px';
+  }
+
+  /* ---------- dragging (whole bar) ---------- */
+  var drag = null;
+  tb.addEventListener('pointerdown', function(e){
+    var actEl = e.target.closest('[data-act]');
+    if (actEl) return; // buttons/pills handle their own clicks
+    if (e.button !== 0) return;
+    var p = state.pos[state.orientation] || defaultPos();
+    drag = { sx:e.clientX, sy:e.clientY, ox:p.left, oy:p.top, id:e.pointerId };
+    tb.setPointerCapture(e.pointerId);
+    tb.style.transition = 'none';
+    e.preventDefault();
+  });
+  tb.addEventListener('pointermove', function(e){
+    if (!drag || e.pointerId !== drag.id) return;
+    state.pos[state.orientation] = { left: drag.ox + e.clientX - drag.sx, top: drag.oy + e.clientY - drag.sy };
+    var p = clamp(state.pos[state.orientation]);
+    tb.style.left = p.left + 'px';
+    tb.style.top = p.top + 'px';
+    closeFly();
+  });
+  function endDrag(e){
+    if (!drag) return;
+    try { tb.releasePointerCapture(drag.id); } catch(_){}
+    drag = null;
+    tb.style.transition = '';
+  }
+  tb.addEventListener('pointerup', endDrag);
+  tb.addEventListener('pointercancel', endDrag);
+
+  /* ---------- flyout ---------- */
+  function closeFly(){ fly.classList.remove('open'); }
+  function openFly(kind, anchor){
+    var html = '';
+    if (kind === 'color') {
+      html = '<p class="ft">颜色</p><div class="sw-row">'
+        + COLORS.map(function(c){
+            return '<button class="sw-btn'+(state.color===c?' sel':'')+'" data-fly="color" data-val="'+c+'" style="background:'+c+'"></button>';
+          }).join('')
+        + '<div class="custom" data-fly="custom">＋ 自定义颜色…</div></div>';
+    } else {
+      html = '<p class="ft">线宽</p><div class="w-row">'
+        + WIDTHS.map(function(w){
+            var bh = Math.max(2, Math.min(7, w*0.9));
+            return '<button class="w-btn'+(state.width===w?' sel':'')+'" data-fly="width" data-val="'+w+'"><b style="width:18px;height:'+bh+'px"></b></button>';
+          }).join('')
+        + '</div>';
+    }
+    fly.innerHTML = html;
+    fly.classList.add('open');
+    var a = anchor.getBoundingClientRect();
+    var t = tb.getBoundingClientRect();
+    if (state.orientation === 'vertical') {
+      fly.style.left = (t.left - fly.offsetWidth - 10) + 'px';
+      fly.style.top = Math.max(8, Math.min(a.top - 10, window.innerHeight - fly.offsetHeight - 8)) + 'px';
+    } else {
+      fly.style.left = Math.max(8, Math.min(a.left - 20, window.innerWidth - fly.offsetWidth - 8)) + 'px';
+      fly.style.top = (t.bottom + 10) + 'px';
+    }
+  }
+  fly.addEventListener('click', function(e){
+    var el = e.target.closest('[data-fly]');
+    if (!el) return;
+    var kind = el.getAttribute('data-fly');
+    if (kind === 'color') { state.color = el.getAttribute('data-val'); renderToolbar(); closeFly(); }
+    else if (kind === 'width') { state.width = parseInt(el.getAttribute('data-val'),10); renderToolbar(); closeFly(); }
+    else if (kind === 'custom') { closeFly(); }
+  });
+
+  /* ---------- clicks on toolbar ---------- */
+  tb.addEventListener('click', function(e){
+    if (drag) return;
+    var el = e.target.closest('[data-act]');
+    if (!el) return;
+    var act = el.getAttribute('data-act');
+    if (act.indexOf('tool:') === 0) { state.tool = act.split(':')[1]; renderToolbar(); return; }
+    if (act === 'color' || act === 'width') { (fly.classList.contains('open') ? closeFly() : openFly(act, el)); return; }
+    closeFly();
+    switch (act) {
+      case 'swap':
+        state.orientation = state.orientation === 'vertical' ? 'horizontal' : 'vertical';
+        document.getElementById('styleName').textContent = state.orientation === 'vertical' ? '竖条' : '横条';
+        renderToolbar();
+        break;
+      case 'draw': state.drawMode = true; renderToolbar(); break;
+      case 'pointer': state.drawMode = false; renderToolbar(); break;
+      case 'board': state.whiteboard = !state.whiteboard; renderToolbar(); break;
+      case 'pin': state.pinned = !state.pinned; renderToolbar(); break;
+      case 'clear': case 'undo': case 'redo': case 'copy': case 'close': case 'more':
+        break;
+    }
+  });
+
+  /* ---------- top chips ---------- */
+  document.getElementById('styleChip').addEventListener('click', function(){
+    document.querySelector('[data-act="swap"]').click();
+  });
+  document.getElementById('themeChip').addEventListener('click', function(){
+    state.theme = state.theme === 'light' ? 'dark' : 'light';
+    document.documentElement.classList.toggle('dark', state.theme === 'dark');
+    document.getElementById('themeName').textContent = state.theme === 'light' ? '浅色' : '深色';
+  });
+  document.getElementById('resetChip').addEventListener('click', function(){
+    state.pos[state.orientation] = null; closeFly(); applyPos();
+  });
+  document.getElementById('notesHead').addEventListener('click', function(){
+    var n = document.getElementById('notes');
+    n.classList.toggle('collapsed');
+    document.getElementById('notesToggle').textContent = n.classList.contains('collapsed') ? '展开 ▸' : '收起 ▾';
+  });
+
+  window.addEventListener('resize', function(){ closeFly(); applyPos(); });
+  document.addEventListener('pointerdown', function(e){
+    if (!fly.classList.contains('open')) return;
+    if (fly.contains(e.target)) return;
+    if (e.target.closest && e.target.closest('[data-act="color"],[data-act="width"]')) return;
+    closeFly();
+  });
+
+  renderToolbar();
+})();
+</script>
+</body>
+</html>

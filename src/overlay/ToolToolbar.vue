@@ -1,13 +1,19 @@
 <script setup lang="ts">
 /**
- * 页内悬浮工具栏：绝对定位于 overlay 容器内（不再是独立原生窗口）。
+ * 页内悬浮工具栏（竖条方案）：绝对定位于 overlay 容器内。
  *
- * - pinned（always 常驻）：位置持久化在 localStorage，可拖动；
- * - 弹出（Space 呼出）：以 anchorX/anchorY（指针位置）为中心，clamp 在视口内；
- * - 拖拽为页内位移（panelDrag emit 语义保留），不再有窗口 setPosition / DPI 同步逻辑。
+ * 布局：
+ * - 竖直窄条，pinned（always 常驻）默认停靠屏幕右侧并垂直居中，可拖动、位置持久化；
+ * - 弹出（Space 呼出）以 anchorX/anchorY（指针位置）为中心，clamp 在视口内；
+ * - 分组：模式 / 工具 / 属性（颜色·线宽·描边）/ 操作 / 退出，组间用圆点分隔；
+ * - 颜色、线宽、文字描边常驻只显示「当前值」，点击向左弹出浮层选择；
+ * - 清空 / 退出用危险色，降低误触风险；工具图标右下角带快捷键角标。
+ *
+ * 行为契约与父组件保持一致：所有 props / emits、panelHover、panelDrag、
+ * syncPanelHover 暴露方法均保留，绘制/键盘逻辑不在此组件。
  */
 import { ref, nextTick, onMounted, onUnmounted, computed, watch } from 'vue'
-import { Undo2, Redo2, Trash2, Layout, Copy, MoreHorizontal, ChevronUp, MousePointer2, Pin, X, Pen } from '@lucide/vue'
+import { Undo2, Redo2, Trash2, Layout, Copy, MousePointer2, Pin, X, Pen, Type } from '@lucide/vue'
 import type { Tool } from '../core/composables/useDrawing'
 import { useI18n } from '../i18n'
 import { DRAWING_TOOL_DEFS, SELECT_TOOL_DEF, WIDTH_PRESETS } from '../core/constants/tools'
@@ -58,29 +64,29 @@ const emit = defineEmits<{
   panelDrag: [dragging: boolean]
 }>()
 
-const tools = computed(() => DRAWING_TOOL_DEFS.map((d) => ({ ...d, label: t(`tools.${d.id}`) })))
-const selectToolLabel = computed(() => t(`tools.${SELECT_TOOL_DEF.id}`))
-const selectToolTitle = computed(() => `${selectToolLabel.value} (${SELECT_TOOL_DEF.key})`)
+/** 竖条宽度（clamp 与默认停靠用；实际宽度由 CSS 决定）。 */
+const PANEL_WIDTH = 60
+const EDGE_MARGIN = 12
+
+const tools = computed(() => [
+  { ...SELECT_TOOL_DEF, label: t(`tools.${SELECT_TOOL_DEF.id}`) },
+  ...DRAWING_TOOL_DEFS.map((d) => ({ ...d, label: t(`tools.${d.id}`) })),
+])
 const colors = COLOR_ROWS
-const simpleColors = computed(() => colors[0] ?? [])
+const allColors = computed(() => colors[0] ?? [])
 const widths = computed(() => WIDTH_PRESETS.map((v) => ({ value: v, label: t(`widths.${v}`) })))
 const outlineWidths = computed(() => TEXT_OUTLINE_WIDTH_PRESETS.map((v) => ({ value: v, label: t(`widths.${v}`) })))
 const outlinePreviewColor = computed(() => resolveTextOutlineColor(props.textOutline, props.currentColor))
 const customOutlineColor = computed(() => normalizeTextOutline(props.textOutline).color)
+const showOutline = computed(() => props.currentTool === 'text')
 
-const expanded = ref(false)
-const showFullPanel = computed(() => expanded.value)
-
-// Keep compact and expanded states the same width so the panel never jumps sideways.
-/** MarkerOn toolbarWindow.TOOBAR_PANEL_WIDTH 的页内常量副本（320）。 */
-const PANEL_WIDTH = 320
-const panelW = PANEL_WIDTH
 /** White ✓ on dark swatches; black ✓ on light ones. */
 function needsWhiteCheck(color: string): boolean {
   return resolveAutoTextOutlineColor(color) === '#FFFFFF'
 }
 
 function selectTool(tool: Tool) {
+  closeFlyout()
   emit('selectTool', tool)
 }
 
@@ -100,15 +106,61 @@ function updateCustomTextOutlineColor(color: string) {
   updateTextOutline({ enabled: true, colorMode: 'fixed', color })
 }
 
-function toggleExpanded() {
-  expanded.value = !expanded.value
-  // Click target is inside the panel — keep overlay custom cursor suppressed during resize.
+function onDrawingModeClick() {
+  if (props.whiteboardMode || !props.penetrationMode) return
+  emit('togglePenetration')
+}
+
+function onPenetrationModeClick() {
+  if (props.whiteboardMode || props.penetrationMode) return
+  emit('togglePenetration')
+}
+
+// ---------------------------------------------------------------------------
+// 属性浮层（颜色 / 线宽 / 文字描边）：常驻只显示当前值，点开向左弹出
+// ---------------------------------------------------------------------------
+type FlyoutKind = 'color' | 'width' | 'outline' | null
+const FLYOUT_WIDTH = 214
+const FLYOUT_MAX_H = 240
+const activeFlyout = ref<FlyoutKind>(null)
+const flyoutTop = ref(0)
+
+/** 浮层位置：向左弹出并与触发 pill 对齐，clamp 在视口内（script 内计算，模板不直接访问 window）。 */
+const flyoutStyle = computed(() => ({
+  width: FLYOUT_WIDTH + 'px',
+  left: Math.max(8, panelLeft.value - FLYOUT_WIDTH - 8) + 'px',
+  top: Math.max(8, Math.min(panelTop.value + flyoutTop.value, window.innerHeight - FLYOUT_MAX_H)) + 'px',
+}))
+
+function closeFlyout() {
+  activeFlyout.value = null
+}
+
+/** 打开浮层：记录触发 pill 相对面板的纵向位置，供浮层对齐。 */
+function openFlyout(kind: Exclude<FlyoutKind, null>, e: MouseEvent) {
+  if (activeFlyout.value === kind) {
+    closeFlyout()
+    return
+  }
+  const pill = e.currentTarget as HTMLElement | null
+  flyoutTop.value = pill ? pill.offsetTop : 0
+  activeFlyout.value = kind
   emitPanelHover(true)
   nextTick(() => {
-    initPosition()
+    syncPanelHover()
   })
 }
 
+function onDocPointerDown(e: PointerEvent) {
+  if (!activeFlyout.value) return
+  const target = e.target as HTMLElement | null
+  if (target?.closest('.tb-flyout, .tb-pill')) return
+  closeFlyout()
+}
+
+// ---------------------------------------------------------------------------
+// 定位 / 拖动
+// ---------------------------------------------------------------------------
 const panelRef = ref<HTMLDivElement | null>(null)
 const panelLeft = ref(0)
 const panelTop = ref(0)
@@ -116,12 +168,18 @@ const positioned = ref(false)
 const isDragging = ref(false)
 const dragOffset = ref({ x: 0, y: 0 })
 
-/** Clamp the panel fully inside the overlay viewport (page CSS px). */
-function clampPosition(left: number, top: number, panelH: number) {
-  const w = panelW
+function panelSize(): { w: number; h: number } {
   return {
-    left: Math.max(12, Math.min(left, window.innerWidth - w - 12)),
-    top: Math.max(12, Math.min(top, window.innerHeight - panelH - 12)),
+    w: panelRef.value?.offsetWidth || PANEL_WIDTH,
+    h: panelRef.value?.offsetHeight || 420,
+  }
+}
+
+/** Clamp the panel fully inside the overlay viewport (page CSS px). */
+function clampPosition(left: number, top: number, panelH: number, panelW = PANEL_WIDTH) {
+  return {
+    left: Math.max(EDGE_MARGIN, Math.min(left, window.innerWidth - panelW - EDGE_MARGIN)),
+    top: Math.max(EDGE_MARGIN, Math.min(top, window.innerHeight - panelH - EDGE_MARGIN)),
   }
 }
 
@@ -134,7 +192,7 @@ function emitPanelHover(hovering: boolean) {
   emit('panelHover', hovering)
 }
 
-/** In-page fallback: seed hover from the latest pointer position (panel may appear under a still cursor). */
+/** In-page fallback: seed hover from the latest pointer position. */
 function syncPanelHover() {
   if (!panelRef.value || !positioned.value) {
     emitPanelHover(false)
@@ -143,7 +201,7 @@ function syncPanelHover() {
   const r = panelRef.value.getBoundingClientRect()
   const inside =
     props.pointerX >= r.left && props.pointerX <= r.right && props.pointerY >= r.top && props.pointerY <= r.bottom
-  emitPanelHover(inside)
+  emitPanelHover(inside || activeFlyout.value !== null)
 }
 
 // 指针坐标驱动的 hover 探测按帧节流（绘制中的 pointermove 不必每次读布局）。
@@ -159,7 +217,7 @@ function scheduleSyncPanelHover() {
 
 function initPosition() {
   nextTick(() => {
-    const panelH = panelRef.value?.offsetHeight ?? 400
+    const { w, h } = panelSize()
     let left: number
     let top: number
     if (props.pinned) {
@@ -168,14 +226,15 @@ function initPosition() {
         left = saved.left
         top = saved.top
       } else {
-        left = 12
-        top = 12
+        // 竖条默认停靠屏幕右侧、垂直居中。
+        left = window.innerWidth - w - EDGE_MARGIN
+        top = (window.innerHeight - h) / 2
       }
     } else {
-      left = props.anchorX - panelW / 2
-      top = props.anchorY - panelH / 2
+      left = props.anchorX - w / 2
+      top = props.anchorY - h / 2
     }
-    const clamped = clampPosition(left, top, panelH)
+    const clamped = clampPosition(left, top, h, w)
     panelLeft.value = clamped.left
     panelTop.value = clamped.top
     positioned.value = true
@@ -183,7 +242,8 @@ function initPosition() {
   })
 }
 
-let cachedPanelH = 400
+let cachedPanelH = 420
+let cachedPanelW = PANEL_WIDTH
 let lastDragX = 0
 let lastDragY = 0
 let dragRafId: number | null = null
@@ -195,25 +255,21 @@ function scheduleDragUpdate() {
   dragRafId = requestAnimationFrame(() => {
     dragRafId = null
     if (!isDragging.value) return
-    const w = panelW
-    panelLeft.value = Math.max(0, Math.min(lastDragX - dragOffset.value.x, window.innerWidth - w))
-    panelTop.value = Math.max(0, Math.min(lastDragY - dragOffset.value.y, window.innerHeight - cachedPanelH))
+    panelLeft.value = Math.max(
+      EDGE_MARGIN,
+      Math.min(lastDragX - dragOffset.value.x, window.innerWidth - cachedPanelW - EDGE_MARGIN),
+    )
+    panelTop.value = Math.max(
+      EDGE_MARGIN,
+      Math.min(lastDragY - dragOffset.value.y, window.innerHeight - cachedPanelH - EDGE_MARGIN),
+    )
   })
-}
-
-function onDrawingModeClick() {
-  if (props.whiteboardMode || !props.penetrationMode) return
-  emit('togglePenetration')
-}
-
-function onPenetrationModeClick() {
-  if (props.whiteboardMode || props.penetrationMode) return
-  emit('togglePenetration')
 }
 
 function startDrag(e: PointerEvent) {
   if (e.button !== 0) return
   isDragging.value = true
+  closeFlyout()
   emitPanelHover(true)
   emit('panelDrag', true)
   dragPointerId = e.pointerId
@@ -222,7 +278,9 @@ function startDrag(e: PointerEvent) {
   e.preventDefault()
   lastDragX = e.clientX
   lastDragY = e.clientY
-  cachedPanelH = panelRef.value?.offsetHeight ?? 400
+  const size = panelSize()
+  cachedPanelH = size.h
+  cachedPanelW = size.w
   dragOffset.value = {
     x: e.clientX - panelLeft.value,
     y: e.clientY - panelTop.value,
@@ -267,6 +325,7 @@ function stopDrag(e?: PointerEvent) {
 
 function onPanelPointerLeave() {
   if (isDragging.value) return
+  if (activeFlyout.value) return
   emitPanelHover(false)
 }
 
@@ -279,7 +338,7 @@ defineExpose({ syncPanelHover })
 watch(
   () => props.pinned,
   () => {
-    expanded.value = false
+    closeFlyout()
     positioned.value = false
     initPosition()
   },
@@ -301,12 +360,21 @@ watch(
   },
 )
 
+// 切到非文字工具时收起描边浮层。
+watch(
+  () => props.currentTool,
+  (tool) => {
+    if (tool !== 'text' && activeFlyout.value === 'outline') closeFlyout()
+  },
+)
+
 onMounted(() => {
   initPosition()
   window.addEventListener('pointermove', onPointerMove)
   window.addEventListener('pointerup', stopDrag)
   window.addEventListener('pointercancel', stopDrag)
   window.addEventListener('blur', stopDragOnBlur)
+  document.addEventListener('pointerdown', onDocPointerDown)
 })
 
 onUnmounted(() => {
@@ -319,6 +387,7 @@ onUnmounted(() => {
   window.removeEventListener('pointerup', stopDrag)
   window.removeEventListener('pointercancel', stopDrag)
   window.removeEventListener('blur', stopDragOnBlur)
+  document.removeEventListener('pointerdown', onDocPointerDown)
   stopDrag()
   if (dragRafId !== null) {
     cancelAnimationFrame(dragRafId)
@@ -328,13 +397,13 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <!-- 全屏穿透包装层：面板可交互，其余区域事件直达下层画布。 -->
+  <!-- 全屏穿透包装层：面板与浮层可交互，其余区域事件直达下层画布。 -->
   <div class="absolute top-0 left-0 w-screen h-screen pointer-events-none z-100001">
     <div
       ref="panelRef"
-      class="absolute left-0 top-0 pointer-events-auto"
+      class="absolute left-0 top-0 pointer-events-auto overlay-panel-surface overlay-panel tb-panel"
       :style="{
-        width: panelW + 'px',
+        width: PANEL_WIDTH + 'px',
         transform: `translate3d(${panelLeft}px,${panelTop}px,0)`,
         willChange: isDragging ? 'transform' : 'auto',
         opacity: positioned ? 1 : 0,
@@ -343,481 +412,629 @@ onUnmounted(() => {
       @pointerenter="emitPanelHover(true)"
       @pointerleave="onPanelPointerLeave"
     >
-      <div class="overlay-panel-surface w-full overlay-panel">
-        <div
-          class="h-2.5 cursor-grab active:cursor-grabbing"
-          :class="isDragging ? 'cursor-grabbing' : ''"
-          @pointerdown="startDrag"
-        />
+      <!-- 拖拽手柄 -->
+      <div class="tb-grip" @pointerdown="startDrag" :title="t('panel.drag')">
+        <span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
 
-        <!-- Actions — same size/gap as compact tools row -->
-        <div class="px-3 pt-1 pb-2">
-          <div class="flex items-center justify-between">
-            <button
-              type="button"
-              class="overlay-toolbar-action"
-              :class="!penetrationMode ? 'overlay-toolbar-action--active' : ''"
-              :title="t('toolbar.drawingMode')"
-              :aria-label="t('toolbar.drawingMode')"
-              :aria-pressed="!penetrationMode"
-              :disabled="whiteboardMode"
-              @click="onDrawingModeClick"
-            >
-              <Pen :size="15" />
-            </button>
-            <button
-              type="button"
-              class="overlay-toolbar-action"
-              :class="penetrationMode ? 'overlay-toolbar-action--active' : ''"
-              :title="t('toolbar.penetrationMode')"
-              :aria-label="t('toolbar.penetrationMode')"
-              :aria-pressed="!!penetrationMode"
-              :disabled="whiteboardMode"
-              @click="onPenetrationModeClick"
-            >
-              <MousePointer2 :size="15" />
-            </button>
-            <button
-              type="button"
-              class="overlay-toolbar-action"
-              :class="currentTool === 'select' ? 'overlay-toolbar-action--active' : ''"
-              :title="selectToolTitle"
-              :aria-label="selectToolTitle"
-              :aria-pressed="currentTool === 'select'"
-              @click="selectTool('select')"
-            >
-              <component :is="SELECT_TOOL_DEF.icon" :size="15" />
-            </button>
-            <button
-              type="button"
-              class="overlay-toolbar-action"
-              :disabled="!canUndo"
-              :title="t('toolbar.undo')"
-              :aria-label="t('toolbar.undo')"
-              @click="emit('undo')"
-            >
-              <Undo2 :size="15" />
-            </button>
-            <button
-              type="button"
-              class="overlay-toolbar-action"
-              :disabled="!canRedo"
-              :title="t('toolbar.redo')"
-              :aria-label="t('toolbar.redo')"
-              @click="emit('redo')"
-            >
-              <Redo2 :size="15" />
-            </button>
-            <button
-              type="button"
-              class="overlay-toolbar-action"
-              :disabled="!canClear"
-              :title="t('toolbar.clear')"
-              :aria-label="t('toolbar.clear')"
-              @click="emit('clearAll')"
-            >
-              <Trash2 :size="15" />
-            </button>
-            <button
-              type="button"
-              class="overlay-toolbar-action"
-              :class="whiteboardMode ? 'overlay-toolbar-action--active' : ''"
-              :title="whiteboardMode ? t('toolbar.exitWhiteboard') : t('toolbar.whiteboard')"
-              :aria-label="whiteboardMode ? t('toolbar.exitWhiteboard') : t('toolbar.whiteboard')"
-              @click="emit('toggleWhiteboard')"
-            >
-              <Layout :size="15" />
-            </button>
-            <button
-              type="button"
-              class="overlay-toolbar-action"
-              :title="t('toolbar.copy')"
-              :aria-label="t('toolbar.copy')"
-              @click="emit('copy')"
-            >
-              <Copy :size="15" />
-            </button>
-            <button
-              type="button"
-              class="overlay-toolbar-action"
-              :class="pinned ? 'overlay-toolbar-action--active' : ''"
-              :title="pinned ? t('toolbar.unpin') : t('toolbar.pin')"
-              :aria-label="pinned ? t('toolbar.unpin') : t('toolbar.pin')"
-              :aria-pressed="pinned"
-              @click="emit('togglePin')"
-            >
-              <Pin :size="15" />
-            </button>
-            <button
-              type="button"
-              class="overlay-toolbar-action"
-              :title="t('toolbar.exit')"
-              :aria-label="t('toolbar.exit')"
-              @click="emit('exitDrawing')"
-            >
-              <X :size="15" />
-            </button>
-          </div>
-        </div>
+      <!-- 模式：绘制 / 穿透 -->
+      <div class="tb-group">
+        <button
+          type="button"
+          class="tb-btn"
+          :class="!penetrationMode && !whiteboardMode ? 'tb-btn--active' : ''"
+          :title="t('toolbar.drawingMode')"
+          :aria-label="t('toolbar.drawingMode')"
+          :aria-pressed="!penetrationMode && !whiteboardMode"
+          :disabled="whiteboardMode"
+          @click="onDrawingModeClick"
+        >
+          <Pen :size="16" />
+        </button>
+        <button
+          type="button"
+          class="tb-btn"
+          :class="penetrationMode && !whiteboardMode ? 'tb-btn--active' : ''"
+          :title="t('toolbar.penetrationMode')"
+          :aria-label="t('toolbar.penetrationMode')"
+          :aria-pressed="!!penetrationMode"
+          :disabled="whiteboardMode"
+          @click="onPenetrationModeClick"
+        >
+          <MousePointer2 :size="16" />
+        </button>
+      </div>
 
-        <!-- Simple compact tools -->
-        <div v-if="!showFullPanel" class="px-3 pb-2">
-          <div class="flex items-center justify-between">
-            <button
-              v-for="tool in tools"
-              :key="tool.id"
-              :aria-label="`${tool.label} (${tool.key})`"
-              :aria-pressed="currentTool === tool.id"
-              class="overlay-toolbar-action"
-              :class="currentTool === tool.id ? 'overlay-tool-btn--active' : 'overlay-tool-btn'"
-              :title="`${tool.label} (${tool.key})`"
-              @click="selectTool(tool.id)"
-            >
-              <component :is="tool.icon" :size="15" />
-            </button>
-          </div>
-        </div>
+      <div class="tb-sep"><i></i><i></i><i></i></div>
 
-        <!-- Detailed tools -->
-        <div v-else class="px-3.5 pt-0 pb-2.5">
-          <div class="flex items-center justify-between mb-2 cursor-default" @pointerdown="startDrag">
-            <span class="text-[11px] font-semibold overlay-text-section tracking-[0.5px] font-sans">{{
-              t('panel.tools')
-            }}</span>
-            <span class="text-[10px] overlay-text-hint font-sans">{{ t('panel.toolsHint') }}</span>
-          </div>
-          <div class="grid grid-cols-5 gap-1">
-            <button
-              v-for="tool in tools"
-              :key="tool.id"
-              :aria-label="`${tool.label} (${tool.key})`"
-              :aria-pressed="currentTool === tool.id"
-              class="flex flex-col items-center gap-0.75 pt-2 px-0.5 pb-1.5 border-none rounded-[10px] cursor-pointer relative transition-all duration-150"
-              :class="currentTool === tool.id ? 'overlay-tool-btn--active' : 'overlay-tool-btn'"
-              :title="`${tool.label} (${tool.key})`"
-              @click="selectTool(tool.id)"
-            >
-              <component :is="tool.icon" :size="18" />
-              <span class="text-[10px] leading-none font-sans">{{ tool.label }}</span>
-              <span
-                class="absolute top-0.75 right-1.25 text-[8px] font-sans"
-                :class="currentTool === tool.id ? 'overlay-text-key--active' : 'overlay-text-key'"
-                >{{ tool.key }}</span
-              >
-            </button>
-          </div>
-        </div>
+      <!-- 工具：选择 + 10 绘制工具，单列，带快捷键角标 -->
+      <div class="tb-group tb-group--tools">
+        <button
+          v-for="tool in tools"
+          :key="tool.id"
+          type="button"
+          class="tb-btn tb-btn--tool"
+          :class="currentTool === tool.id ? 'tb-btn--active' : ''"
+          :title="`${tool.label} (${tool.key})`"
+          :aria-label="`${tool.label} (${tool.key})`"
+          :aria-pressed="currentTool === tool.id"
+          @click="selectTool(tool.id)"
+        >
+          <component :is="tool.icon" :size="17" />
+          <span class="tb-key">{{ tool.key }}</span>
+        </button>
+      </div>
 
-        <!-- Simple colors -->
-        <div v-if="!showFullPanel" class="px-3 py-2 ui-divider-h">
-          <div class="flex items-center justify-between">
-            <button
-              v-for="color in simpleColors"
-              :key="color"
-              class="size-7 p-0 border-none rounded-full bg-transparent cursor-pointer relative flex items-center justify-center transition-transform duration-120"
-              :class="currentColor === color ? 'scale-[1.18]' : 'hover:scale-[1.18]'"
-              :title="t(`colors.${color}`)"
-              @click="selectColor(color)"
-            >
-              <span
-                class="w-5.5 h-5.5 rounded-full color-swatch-ring transition-[border-color] duration-120"
-                :class="{ 'color-swatch-ring--active': currentColor === color }"
-                :style="{ backgroundColor: color }"
-              />
-            </button>
-            <label
-              class="size-7 p-0 border-none rounded-full bg-transparent cursor-pointer relative flex items-center justify-center transition-transform duration-120 hover:scale-[1.18]"
-              :title="t('panel.customColor')"
-              :aria-label="t('panel.customColor')"
-            >
-              <input
-                type="color"
-                class="absolute w-0 h-0 opacity-0 pointer-events-none"
-                :value="currentColor"
-                @input="selectColor(($event.target as HTMLInputElement).value)"
-              />
-              <span
-                class="w-5.5 h-5.5 rounded-full color-picker-ring pointer-events-none flex items-center justify-center shadow-[inset_0_0_2px_rgba(0,0,0,0.5)]"
-                style="
-                  background: conic-gradient(
-                    from 90deg,
-                    #ff0000,
-                    #ff8000,
-                    #ffff00,
-                    #80ff00,
-                    #00ff00,
-                    #00ff80,
-                    #00ffff,
-                    #0080ff,
-                    #0000ff,
-                    #8000ff,
-                    #ff00ff,
-                    #ff0080,
-                    #ff0000
-                  );
-                "
-              >
-                <span
-                  class="text-white text-[11px] leading-none font-light"
-                  style="text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6)"
-                  >+</span
-                >
-              </span>
-            </label>
-          </div>
-        </div>
+      <div class="tb-sep"><i></i><i></i><i></i></div>
 
-        <!-- Detailed colors -->
-        <div v-else class="px-3.5 py-2.5 ui-divider-h">
-          <div class="flex items-center justify-between mb-2">
-            <span class="text-[11px] font-semibold overlay-text-section tracking-[0.5px] font-sans">{{
-              t('panel.colors')
-            }}</span>
-          </div>
-          <div class="flex items-center justify-between">
-            <button
-              v-for="color in simpleColors"
-              :key="color"
-              class="w-7.5 h-7.5 p-0 border-none rounded-full bg-transparent cursor-pointer relative flex items-center justify-center transition-transform duration-120"
-              :class="currentColor === color ? 'scale-[1.18]' : 'hover:scale-[1.18]'"
-              :title="t(`colors.${color}`)"
-              @click="selectColor(color)"
-            >
-              <span
-                class="w-6 h-6 rounded-full color-swatch-ring transition-[border-color] duration-120"
-                :class="{ 'color-swatch-ring--active': currentColor === color }"
-                :style="{ backgroundColor: color }"
-              />
-              <span
-                v-if="currentColor === color"
-                class="absolute text-[11px] font-bold pointer-events-none"
-                :class="
-                  needsWhiteCheck(color)
-                    ? 'text-white [text-shadow:0_0_2px_rgba(0,0,0,0.5)]'
-                    : 'text-black [text-shadow:0_0_2px_rgba(255,255,255,0.5)]'
-                "
-                >✓</span
-              >
-            </button>
-            <label
-              class="w-7.5 h-7.5 p-0 border-none rounded-full bg-transparent cursor-pointer relative flex items-center justify-center transition-transform duration-120 hover:scale-[1.18]"
-              :title="t('panel.customColor')"
-              :aria-label="t('panel.customColor')"
-            >
-              <input
-                type="color"
-                class="absolute w-0 h-0 opacity-0 pointer-events-none"
-                :value="currentColor"
-                @input="selectColor(($event.target as HTMLInputElement).value)"
-              />
-              <span
-                class="w-6 h-6 rounded-full color-picker-ring pointer-events-none flex items-center justify-center shadow-[inset_0_0_2px_rgba(0,0,0,0.5)]"
-                style="
-                  background: conic-gradient(
-                    from 90deg,
-                    #ff0000,
-                    #ff8000,
-                    #ffff00,
-                    #80ff00,
-                    #00ff00,
-                    #00ff80,
-                    #00ffff,
-                    #0080ff,
-                    #0000ff,
-                    #8000ff,
-                    #ff00ff,
-                    #ff0080,
-                    #ff0000
-                  );
-                "
-              >
-                <span
-                  class="text-white text-sm leading-none font-light"
-                  style="text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6)"
-                  >+</span
-                >
-              </span>
-            </label>
-          </div>
-        </div>
+      <!-- 属性：当前颜色 / 线宽 / 文字描边（仅文字工具） -->
+      <div class="tb-group tb-group--props">
+        <button
+          type="button"
+          class="tb-pill tb-pill--color"
+          :class="activeFlyout === 'color' ? 'tb-pill--open' : ''"
+          :title="t('panel.colors')"
+          :aria-label="t('panel.colors')"
+          @click="openFlyout('color', $event)"
+        >
+          <span class="tb-swatch" :style="{ backgroundColor: currentColor }"></span>
+        </button>
+        <button
+          type="button"
+          class="tb-pill"
+          :class="activeFlyout === 'width' ? 'tb-pill--open' : ''"
+          :title="t('panel.strokeWidth')"
+          :aria-label="t('panel.strokeWidth')"
+          @click="openFlyout('width', $event)"
+        >
+          <span class="tb-widthbar" :style="{ height: Math.max(2, Math.min(6, lineWidth * 0.85)) + 'px' }"></span>
+        </button>
+        <button
+          v-if="showOutline"
+          type="button"
+          class="tb-pill tb-pill--outline"
+          :class="[activeFlyout === 'outline' ? 'tb-pill--open' : '', textOutline.enabled ? 'tb-pill--enabled' : '']"
+          :title="t('panel.textOutline')"
+          :aria-label="t('panel.textOutline')"
+          @click="openFlyout('outline', $event)"
+        >
+          <Type :size="15" />
+        </button>
+      </div>
 
-        <!-- Stroke width -->
-        <div class="py-2.5 ui-divider-h" :class="showFullPanel ? 'px-3.5' : 'px-3'">
-          <div v-if="showFullPanel" class="flex items-center justify-between mb-2">
-            <span class="text-[11px] font-semibold overlay-text-section tracking-[0.5px] font-sans">{{
-              t('panel.strokeWidth')
-            }}</span>
-          </div>
-          <div class="flex gap-1">
-            <button
-              v-for="w in widths"
-              :key="w.value"
-              class="group flex-1 flex items-center justify-center h-8 border-none rounded-lg cursor-pointer transition-all duration-120"
-              :class="lineWidth === w.value ? 'overlay-width-btn--active' : 'overlay-width-btn'"
-              :title="w.label"
-              @click="updateWidth(w.value)"
-            >
-              <span
-                class="w-[70%] rounded-full transition-transform duration-120 group-hover:scale-x-110"
-                :class="lineWidth === w.value ? 'overlay-width-line--active' : 'overlay-width-line'"
-                :style="{
-                  height: Math.max(1.5, w.value * 1.2) + 'px',
-                }"
-              />
-            </button>
-          </div>
-        </div>
+      <div class="tb-sep"><i></i><i></i><i></i></div>
 
-        <!-- Text outline -->
-        <div v-if="showFullPanel && currentTool === 'text'" class="px-3.5 py-2.5 ui-divider-h">
-          <div class="flex items-center justify-between mb-2">
-            <span class="text-[11px] font-semibold overlay-text-section tracking-[0.5px] font-sans">{{
-              t('panel.textOutline')
-            }}</span>
-            <button
-              type="button"
-              class="px-2.5 py-1 rounded-md ui-segment text-[10.5px] leading-none transition-colors duration-120"
-              :class="{ 'ui-segment--active': textOutline.enabled }"
-              :aria-pressed="textOutline.enabled"
-              @click="updateTextOutline({ enabled: !textOutline.enabled })"
-            >
-              {{ textOutline.enabled ? t('panel.textOutlineOn') : t('panel.textOutlineOff') }}
-            </button>
-          </div>
-          <div class="flex items-center gap-1.5 mb-2">
-            <button
-              type="button"
-              class="flex-1 h-8 rounded-md ui-segment text-[10.5px] leading-none transition-colors duration-120"
-              :class="{ 'ui-segment--active': textOutline.enabled && textOutline.colorMode === 'auto' }"
-              :aria-pressed="textOutline.enabled && textOutline.colorMode === 'auto'"
-              :title="t('panel.textOutlineAuto')"
-              @click="updateTextOutline({ enabled: true, colorMode: 'auto' })"
-            >
-              {{ t('panel.textOutlineAuto') }}
-            </button>
-            <label
-              class="flex-1 h-8 rounded-md ui-segment text-[10.5px] leading-none transition-colors duration-120 cursor-pointer flex items-center justify-center gap-1.5 relative overflow-hidden"
-              :class="{ 'ui-segment--active': textOutline.enabled && textOutline.colorMode === 'fixed' }"
-              :title="t('panel.textOutlineCustom')"
-            >
-              <input
-                type="color"
-                class="absolute w-0 h-0 opacity-0 pointer-events-none"
-                :value="customOutlineColor"
-                @input="updateCustomTextOutlineColor(($event.target as HTMLInputElement).value)"
-              />
-              <span
-                class="w-3.5 h-3.5 rounded-full color-swatch-ring color-swatch-ring--compact transition-[border-color] duration-120"
-                :class="{
-                  'color-swatch-ring--active': textOutline.enabled && textOutline.colorMode === 'fixed',
-                }"
-                :style="{ backgroundColor: customOutlineColor }"
-              />
-              <span>{{ t('panel.textOutlineCustom') }}</span>
-            </label>
-          </div>
-          <div class="flex items-center gap-2">
-            <div class="flex flex-1 gap-1">
-              <button
-                v-for="w in outlineWidths"
-                :key="w.value"
-                type="button"
-                class="group flex-1 flex items-center justify-center h-8 border-none rounded-lg cursor-pointer transition-all duration-120"
-                :class="
-                  textOutline.enabled && textOutline.width === w.value
-                    ? 'overlay-width-btn--active'
-                    : 'overlay-width-btn'
-                "
-                :title="w.label"
-                @click="updateTextOutline({ enabled: true, width: w.value })"
-              >
-                <span
-                  class="w-[70%] rounded-full transition-transform duration-120 group-hover:scale-x-110"
-                  :class="
-                    textOutline.enabled && textOutline.width === w.value
-                      ? 'overlay-width-line--active'
-                      : 'overlay-width-line'
-                  "
-                  :style="{
-                    height: Math.max(1.5, w.value * 1.1) + 'px',
-                    backgroundColor: textOutline.enabled ? outlinePreviewColor : undefined,
-                  }"
-                />
-              </button>
-            </div>
-          </div>
-        </div>
+      <!-- 操作：撤销 / 重做 / 清空 -->
+      <div class="tb-group tb-group--actions">
+        <button type="button" class="tb-btn" :disabled="!canUndo" :title="t('toolbar.undo')" :aria-label="t('toolbar.undo')" @click="emit('undo')">
+          <Undo2 :size="16" />
+        </button>
+        <button type="button" class="tb-btn" :disabled="!canRedo" :title="t('toolbar.redo')" :aria-label="t('toolbar.redo')" @click="emit('redo')">
+          <Redo2 :size="16" />
+        </button>
+        <button type="button" class="tb-btn tb-btn--danger" :disabled="!canClear" :title="t('toolbar.clear')" :aria-label="t('toolbar.clear')" @click="emit('clearAll')">
+          <Trash2 :size="16" />
+        </button>
+      </div>
+      <!-- 操作：白板 / 复制 / 固定 -->
+      <div class="tb-group tb-group--actions">
+        <button
+          type="button"
+          class="tb-btn"
+          :class="whiteboardMode ? 'tb-btn--active' : ''"
+          :title="whiteboardMode ? t('toolbar.exitWhiteboard') : t('toolbar.whiteboard')"
+          :aria-label="whiteboardMode ? t('toolbar.exitWhiteboard') : t('toolbar.whiteboard')"
+          @click="emit('toggleWhiteboard')"
+        >
+          <Layout :size="16" />
+        </button>
+        <button type="button" class="tb-btn" :title="t('toolbar.copy')" :aria-label="t('toolbar.copy')" @click="emit('copy')">
+          <Copy :size="16" />
+        </button>
+        <button
+          type="button"
+          class="tb-btn"
+          :class="pinned ? 'tb-btn--active' : ''"
+          :title="pinned ? t('toolbar.unpin') : t('toolbar.pin')"
+          :aria-label="pinned ? t('toolbar.unpin') : t('toolbar.pin')"
+          :aria-pressed="pinned"
+          @click="emit('togglePin')"
+        >
+          <Pin :size="16" />
+        </button>
+      </div>
 
-        <!-- More / collapse -->
-        <div class="pb-3" :class="showFullPanel ? 'px-3.5' : 'px-3'">
+      <div class="tb-sep"><i></i><i></i><i></i></div>
+
+      <!-- 退出：危险色 -->
+      <div class="tb-group">
+        <button type="button" class="tb-btn tb-btn--danger tb-btn--exit" :title="t('toolbar.exit')" :aria-label="t('toolbar.exit')" @click="emit('exitDrawing')">
+          <X :size="17" />
+        </button>
+      </div>
+    </div>
+
+    <!-- 属性浮层：向左弹出，与触发 pill 对齐 -->
+    <div
+      v-if="activeFlyout"
+      class="absolute pointer-events-auto tb-flyout"
+      :style="flyoutStyle"
+      @pointerenter="emitPanelHover(true)"
+      @pointerleave="emitPanelHover(false)"
+      @mousedown.stop
+    >
+      <!-- 颜色 -->
+      <template v-if="activeFlyout === 'color'">
+        <p class="tb-fly-title">{{ t('panel.colors') }}</p>
+        <div class="tb-swatches">
           <button
+            v-for="color in allColors"
+            :key="color"
             type="button"
-            class="w-full flex items-center justify-center gap-1.5 h-8 border-none rounded-lg cursor-pointer overlay-tool-btn text-[11px] font-sans"
-            @click="toggleExpanded"
+            class="tb-swatch-btn"
+            :class="currentColor === color ? 'tb-swatch-btn--sel' : ''"
+            :style="{ backgroundColor: color }"
+            :title="t(`colors.${color}`)"
+            @click="selectColor(color)"
           >
-            <component :is="expanded ? ChevronUp : MoreHorizontal" :size="14" />
-            {{ expanded ? t('toolbar.less') : t('toolbar.more') }}
+            <span v-if="currentColor === color" class="tb-check" :class="needsWhiteCheck(color) ? 'tb-check--light' : ''">✓</span>
           </button>
         </div>
-      </div>
+        <label class="tb-custom" :title="t('panel.customColor')">
+          <input type="color" :value="currentColor" @input="selectColor(($event.target as HTMLInputElement).value)" />
+          <span class="tb-swatch tb-swatch--picker"></span>
+          <span>{{ t('panel.customColor') }}</span>
+        </label>
+      </template>
+
+      <!-- 线宽 -->
+      <template v-else-if="activeFlyout === 'width'">
+        <p class="tb-fly-title">{{ t('panel.strokeWidth') }}</p>
+        <div class="tb-widths">
+          <button
+            v-for="w in widths"
+            :key="w.value"
+            type="button"
+            class="tb-width-btn"
+            :class="lineWidth === w.value ? 'tb-width-btn--sel' : ''"
+            :title="w.label"
+            @click="updateWidth(w.value)"
+          >
+            <span class="tb-width-line" :style="{ height: Math.max(2, Math.min(7, w.value * 0.9)) + 'px' }"></span>
+          </button>
+        </div>
+      </template>
+
+      <!-- 文字描边 -->
+      <template v-else-if="activeFlyout === 'outline'">
+        <div class="tb-fly-head">
+          <span class="tb-fly-title">{{ t('panel.textOutline') }}</span>
+          <button
+            type="button"
+            class="tb-toggle"
+            :class="textOutline.enabled ? 'tb-toggle--on' : ''"
+            :aria-pressed="textOutline.enabled"
+            @click="updateTextOutline({ enabled: !textOutline.enabled })"
+          >
+            {{ textOutline.enabled ? t('panel.textOutlineOn') : t('panel.textOutlineOff') }}
+          </button>
+        </div>
+        <div class="tb-outline-modes">
+          <button
+            type="button"
+            class="tb-segment"
+            :class="textOutline.enabled && textOutline.colorMode === 'auto' ? 'tb-segment--active' : ''"
+            @click="updateTextOutline({ enabled: true, colorMode: 'auto' })"
+          >
+            {{ t('panel.textOutlineAuto') }}
+          </button>
+          <label
+            class="tb-segment tb-segment--label"
+            :class="textOutline.enabled && textOutline.colorMode === 'fixed' ? 'tb-segment--active' : ''"
+            :title="t('panel.textOutlineCustom')"
+          >
+            <input type="color" :value="customOutlineColor" @input="updateCustomTextOutlineColor(($event.target as HTMLInputElement).value)" />
+            <span class="tb-swatch tb-swatch--compact" :style="{ backgroundColor: customOutlineColor }"></span>
+            {{ t('panel.textOutlineCustom') }}
+          </label>
+        </div>
+        <div class="tb-widths tb-widths--outline">
+          <button
+            v-for="w in outlineWidths"
+            :key="w.value"
+            type="button"
+            class="tb-width-btn"
+            :class="textOutline.enabled && textOutline.width === w.value ? 'tb-width-btn--sel' : ''"
+            :title="w.label"
+            @click="updateTextOutline({ enabled: true, width: w.value })"
+          >
+            <span
+              class="tb-width-line"
+              :style="{
+                height: Math.max(2, Math.min(7, w.value * 0.9)) + 'px',
+                backgroundColor: textOutline.enabled ? outlinePreviewColor : undefined,
+              }"
+            ></span>
+          </button>
+        </div>
+      </template>
     </div>
   </div>
 </template>
 
 <style scoped>
-.overlay-toolbar-action {
+/* 竖条外壳 */
+.tb-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 4px 7px;
+  border-radius: 18px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+.tb-panel::-webkit-scrollbar {
+  display: none;
+}
+
+/* 拖拽手柄 */
+.tb-grip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  align-content: center;
+  gap: 3px;
+  width: 26px;
+  height: 12px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  cursor: grab;
+}
+.tb-grip:active {
+  cursor: grabbing;
+}
+.tb-grip span {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--ui-text-faint);
+}
+
+/* 分组 */
+.tb-group {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.tb-group--tools {
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 圆点分隔（替代分割线） */
+.tb-sep {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 10px;
+  width: 100%;
+  flex-shrink: 0;
+}
+.tb-sep i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--ui-text-faint);
+}
+
+/* 图标按钮 */
+.tb-btn {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  border: none;
+  width: 34px;
+  height: 32px;
+  border: 1px solid transparent;
   border-radius: 9px;
   cursor: pointer;
-  color: var(--ui-control-text);
-  background: var(--ui-control-bg);
+  color: var(--ui-tool-text);
+  background: var(--ui-control-bg-soft);
   transition:
     background 0.12s,
-    color 0.12s;
+    color 0.12s,
+    border-color 0.12s;
 }
-
-.overlay-toolbar-action:hover {
-  background: var(--ui-control-bg-strong);
-  color: var(--ui-tool-text-hover);
-}
-
-.overlay-toolbar-action:disabled {
-  opacity: 0.32;
-  cursor: default;
-  background: var(--ui-bg-subtle-hover);
-  color: var(--ui-text-icon);
-}
-
-.overlay-toolbar-action:disabled:hover {
-  background: var(--ui-bg-subtle-hover);
-  color: var(--ui-text-icon);
-}
-
-.overlay-toolbar-action--active {
-  background: var(--ui-control-bg-strong);
-  color: var(--ui-tool-text-hover);
-}
-
-/* Compact tools share action geometry; keep tool color tokens. */
-.overlay-toolbar-action.overlay-tool-btn {
-  background: var(--ui-control-bg-soft);
-  color: var(--ui-tool-text);
-}
-
-.overlay-toolbar-action.overlay-tool-btn:hover {
+.tb-btn:hover:not(:disabled) {
   background: var(--ui-control-bg-hover);
   color: var(--ui-tool-text-hover);
 }
-
-.overlay-toolbar-action.overlay-tool-btn--active {
+.tb-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.tb-btn--active {
   background: var(--ui-accent-bg-active);
   color: var(--ui-tool-text-active);
-  box-shadow: inset 0 0 0 1px var(--ui-accent-border);
+  border-color: var(--ui-accent-border);
+}
+.tb-btn--active:hover:not(:disabled) {
+  background: var(--ui-accent-bg-active);
+  color: var(--ui-tool-text-active);
+}
+.tb-btn--tool {
+  height: 30px;
+}
+/* 快捷键角标 */
+.tb-key {
+  position: absolute;
+  right: 2px;
+  bottom: 0px;
+  font-size: 8px;
+  line-height: 1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--ui-text-overlay-key);
+  pointer-events: none;
+}
+.tb-btn--active .tb-key {
+  color: var(--ui-text-overlay-key-active);
+}
+/* 危险操作：清空 / 退出 */
+.tb-btn--danger {
+  color: var(--ui-msg-error-text);
+}
+.tb-btn--danger:hover:not(:disabled) {
+  background: var(--ui-msg-error-bg);
+  color: var(--ui-msg-error-text);
+}
+.tb-btn--exit {
+  width: 34px;
+  height: 34px;
+}
+
+/* 属性 pill */
+.tb-group--props {
+  flex-direction: column;
+  gap: 4px;
+}
+.tb-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--ui-control-border);
+  border-radius: 9px;
+  background: var(--ui-control-bg-soft);
+  color: var(--ui-tool-text);
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s,
+    color 0.12s;
+}
+.tb-pill:hover,
+.tb-pill--open {
+  background: var(--ui-control-bg-hover);
+  border-color: var(--ui-control-border-hover);
+}
+.tb-pill--enabled {
+  color: var(--ui-tool-text-active);
+  border-color: var(--ui-accent-border);
+}
+.tb-swatch {
+  display: block;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--ui-swatch-ring);
+}
+.tb-widthbar {
+  display: block;
+  width: 18px;
+  border-radius: 3px;
+  background: var(--ui-width-line);
+}
+
+/* 属性浮层 */
+.tb-flyout {
+  background: var(--ui-bg-elevated);
+  border: 1px solid var(--ui-border-panel);
+  border-radius: 13px;
+  box-shadow: var(--ui-shadow-popover);
+  padding: 10px 11px 11px;
+  user-select: none;
+}
+.tb-fly-title {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  color: var(--ui-text-label);
+}
+.tb-fly-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.tb-fly-head .tb-fly-title {
+  margin: 0;
+}
+.tb-swatches {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  margin-bottom: 9px;
+}
+.tb-swatch-btn {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: 0 0 0 2px var(--ui-swatch-ring);
+}
+.tb-swatch-btn--sel {
+  box-shadow: 0 0 0 2px var(--ui-swatch-ring-active);
+}
+.tb-check {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #000;
+  text-shadow: 0 0 2px rgba(255, 255, 255, 0.6);
+}
+.tb-check--light {
+  color: #fff;
+  text-shadow: 0 0 2px rgba(0, 0, 0, 0.6);
+}
+.tb-custom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px dashed var(--ui-border-strong);
+  border-radius: 8px;
+  background: var(--ui-bg-subtle);
+  font-size: 11px;
+  color: var(--ui-text-label);
+  cursor: pointer;
+}
+.tb-custom input,
+.tb-segment--label input {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.tb-swatch--picker {
+  width: 16px;
+  height: 16px;
+  background: conic-gradient(
+    from 90deg,
+    #ff0000,
+    #ff8000,
+    #ffff00,
+    #80ff00,
+    #00ff00,
+    #00ff80,
+    #00ffff,
+    #0080ff,
+    #0000ff,
+    #8000ff,
+    #ff00ff,
+    #ff0080,
+    #ff0000
+  );
+  box-shadow: inset 0 0 2px rgba(0, 0, 0, 0.5);
+}
+.tb-widths {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.tb-width-btn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--ui-control-bg-soft);
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+.tb-width-btn:hover {
+  background: var(--ui-control-bg-hover);
+}
+.tb-width-btn--sel {
+  background: var(--ui-accent-bg-active);
+  border-color: var(--ui-accent-border);
+}
+.tb-width-line {
+  display: block;
+  width: 60%;
+  border-radius: 4px;
+  background: var(--ui-width-line);
+}
+.tb-width-btn--sel .tb-width-line {
+  background: var(--ui-width-line-active);
+}
+.tb-widths--outline {
+  margin-top: 8px;
+}
+.tb-outline-modes {
+  display: flex;
+  gap: 6px;
+}
+.tb-toggle {
+  padding: 4px 9px;
+  border: 1px solid var(--ui-control-border);
+  border-radius: 7px;
+  background: var(--ui-control-bg-soft);
+  font-size: 10.5px;
+  line-height: 1;
+  color: var(--ui-text-label);
+  cursor: pointer;
+}
+.tb-toggle--on {
+  background: var(--ui-accent-bg-active);
+  border-color: var(--ui-accent-border);
+  color: var(--ui-tool-text-active);
+}
+.tb-segment {
+  flex: 1;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--ui-control-bg-soft);
+  font-size: 10.5px;
+  color: var(--ui-text-label);
+  cursor: pointer;
+}
+.tb-segment:hover {
+  background: var(--ui-control-bg-hover);
+}
+.tb-segment--active {
+  background: var(--ui-accent-bg-active);
+  border-color: var(--ui-accent-border);
+  color: var(--ui-tool-text-active);
+}
+.tb-segment--label {
+  cursor: pointer;
+}
+.tb-swatch--compact {
+  width: 12px;
+  height: 12px;
+  box-shadow: 0 0 0 1px var(--ui-swatch-ring);
 }
 </style>
